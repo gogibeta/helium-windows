@@ -217,6 +217,40 @@ def main() -> int:
             return t
         edit(root, rel, strip_secrets)
 
+    # prepare-environment: free runner disk (run 49911534531 died
+    # unpacking Chromium: "not enough space on the disk")
+    def prepare_yml(t: str, rel: str) -> str:
+        if "Free disk space" in t:
+            return t
+        step = r"""    - name: Free disk space (fork overlay)
+      shell: pwsh
+      run: |
+        $before = (Get-PSDrive C).Free / 1GB
+        $paths = @(
+          'C:\Android', 'C:\ghcup', 'C:\vcpkg', 'C:\Miniconda',
+          'C:\Strawberry', 'C:\Julia*',
+          'C:\Program Files\dotnet', 'C:\Program Files\PostgreSQL',
+          'C:\Program Files\MySQL', 'C:\Program Files\MongoDB',
+          'C:\Program Files\Microsoft SQL Server',
+          'C:\Program Files (x86)\Microsoft SQL Server',
+          'C:\Program Files\Google\Cloud SDK',
+          'C:\Program Files\Docker', 'C:\Program Files\R',
+          'C:\hostedtoolcache\windows\Java*',
+          'C:\hostedtoolcache\windows\Ruby',
+          'C:\hostedtoolcache\windows\go'
+        )
+        foreach ($p in $paths) {
+          Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $after = (Get-PSDrive C).Free / 1GB
+        Write-Host ("Disk free C: {0:N1} GB -> {1:N1} GB" -f $before, $after)
+"""
+        anchor = "    - name: Set up Python 3.12\n"
+        if anchor not in t:
+            fail(f"{rel}: setup-python anchor not found")
+        return t.replace(anchor, step + anchor, 1)
+    edit(root, ".github/actions/prepare-environment/action.yml", prepare_yml)
+
     # package action: unsigned packaging, no symbols, no Azure/EVS
     def package_yml(t: str, rel: str) -> str:
         if "package.py --cpu-arch" in t:
@@ -337,7 +371,7 @@ def main() -> int:
             ("core.setFailed(err.message)",
              "core.setFailed(err && err.message ? err.message : String(err))"),
         ]:
-            if a in t:
+            if a in t and b not in t:  # idempotent replay guard
                 t = t.replace(a, b)
         for marker in ("retentionDays: 3", "zipCode > 1", "i === 4"):
             if marker not in t:

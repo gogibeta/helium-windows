@@ -6,6 +6,28 @@ runs:
     - name: Record job start
       shell: pwsh
       run: '"HELIUM_JOB_STARTED_AT=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV'
+    - name: Free disk space (fork overlay)
+      shell: pwsh
+      run: |
+        $before = (Get-PSDrive C).Free / 1GB
+        $paths = @(
+          'C:\Android', 'C:\ghcup', 'C:\vcpkg', 'C:\Miniconda',
+          'C:\Strawberry', 'C:\Julia*',
+          'C:\Program Files\dotnet', 'C:\Program Files\PostgreSQL',
+          'C:\Program Files\MySQL', 'C:\Program Files\MongoDB',
+          'C:\Program Files\Microsoft SQL Server',
+          'C:\Program Files (x86)\Microsoft SQL Server',
+          'C:\Program Files\Google\Cloud SDK',
+          'C:\Program Files\Docker', 'C:\Program Files\R',
+          'C:\hostedtoolcache\windows\Java*',
+          'C:\hostedtoolcache\windows\Ruby',
+          'C:\hostedtoolcache\windows\go'
+        )
+        foreach ($p in $paths) {
+          Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $after = (Get-PSDrive C).Free / 1GB
+        Write-Host ("Disk free C: {0:N1} GB -> {1:N1} GB" -f $before, $after)
     - name: Set up Python 3.12
       uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
       with:
