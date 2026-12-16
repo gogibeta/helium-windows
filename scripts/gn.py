@@ -68,10 +68,13 @@ def args(arm, dev):
 
     winsparkle_ed_key = os.environ.get('WINSPARKLE_ED_KEY', '')
     authenticode_org = os.environ.get('WINSPARKLE_AUTHENTICODE_ORG', '')
-    if winsparkle_ed_key and authenticode_org:
+    # Fork overlay: unsigned builds have no Authenticode org;
+    # Ed25519 appcast verification stays strict on its own.
+    if winsparkle_ed_key:
         gn_flags += 'enable_winsparkle=true\n'
         gn_flags += f'winsparkle_ed_key="{winsparkle_ed_key}"\n'
-        gn_flags += f'winsparkle_authenticode_org="{authenticode_org}"\n'
+        if authenticode_org:
+            gn_flags += f'winsparkle_authenticode_org="{authenticode_org}"\n'
 
     return gn_flags
 

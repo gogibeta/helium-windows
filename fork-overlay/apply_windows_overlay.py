@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Apply the gogibeta fork overlay to imputnet/helium-windows.
+
+Idempotent; designed to run on a fresh upstream checkout (the
+upstream-sync job resets to the upstream release tag, then runs
+this). Fails loudly if upstream changed a shape it expects.
+
+    python3 fork-overlay/apply_windows_overlay.py [repo_root] [github_user]
+
+Changes:
+  - .gitmodules: helium-chromium -> <user>/helium
+  - scripts/gn.py: WinSparkle enables with WINSPARKLE_ED_KEY alone
+    (no Authenticode org required; Ed25519 stays strict)
+  - main.yml: x86_64 only, no Azure/EVS secrets, publish-appcast
+    job (sign mini-installer, deploy win/appcast.xml to Pages)
+  - build-steps/build-stage: no Azure/EVS secret plumbing
+    (upstream already chains 15 stages, enough for 4-vCPU runners)
+  - package action: unsigned package.py packaging, no symbol upload
+  - release action: x64 only, gh release create (full release,
+    SHA-256 checksums) instead of immutable-release prerelease
+  - stage action: checkpoint artifact retentionDays 4 -> 1
+  - installs fork files: scripts/generate_win_appcast.py,
+    scripts/upstream_sync.py, .github/workflows/upstream-sync.yml,
+    and fork-overlay/ itself (so the next sync can replay this)
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import shutil
+import sys
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+
+
+def fail(msg: str) -> None:
+    print(f"apply_windows_overlay: ERROR: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def edit(root: pathlib.Path, rel: str, fn) -> None:
+    path = root / rel
+    if not path.is_file():
+        fail(f"missing {rel}")
+    old = path.read_text(encoding="utf-8")
+    new = fn(old, rel)
+    if new != old:
+        path.write_text(new, encoding="utf-8")
+        print(f"apply_windows_overlay: edited {rel}")
+    else:
+        print(f"apply_windows_overlay: {rel} already overlaid")
+
+
+def sub_required(text: str, pattern: str, repl: str, rel: str,
+                 flags: int = 0) -> str:
+    new, n = re.subn(pattern, repl, text, flags=flags)
+    if n == 0 and repl not in text:
+        fail(f"{rel}: pattern not found: {pattern[:80]}")
+    return new
+
+
+def drop_lines(text: str, needles: list[str]) -> str:
+    return "\n".join(
+        line for line in text.splitlines()
+        if not any(n in line for n in needles)) + "\n"
+
+
+AZURE_SECRET_LINES = [
+    "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET",
+    "AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT",
+    "AZURE_SIGNING_CERTIFICATE_NAME", "EVS_PASSWD",
+    "azure-tenant-id", "azure-client-id", "azure-client-secret",
+    "azure-signing-endpoint", "azure-signing-account",
+    "azure-signing-certificate-name", "evs-account-name", "evs-passwd",
+]
+
+
+def main() -> int:
+    root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+    gh_user = sys.argv[2] if len(sys.argv) > 2 else "gogibeta"
+
+    # .gitmodules -> fork core
+    edit(root, ".gitmodules", lambda t, rel: sub_required(
+        t, r"https://github\.com/imputnet/helium\.git",
+        f"https://github.com/{gh_user}/helium.git", rel))
+
+    # scripts/gn.py: WinSparkle with Ed key alone
+    def gn_py(t: str, rel: str) -> str:
+        old = """    if winsparkle_ed_key and authenticode_org:
+        gn_flags += 'enable_winsparkle=true\\n'
+        gn_flags += f'winsparkle_ed_key="{winsparkle_ed_key}"\\n'
+        gn_flags += f'winsparkle_authenticode_org="{authenticode_org}"\\n'"""
+        new = """    # Fork overlay: unsigned builds have no Authenticode org;
+    # Ed25519 appcast verification stays strict on its own.
+    if winsparkle_ed_key:
+        gn_flags += 'enable_winsparkle=true\\n'
+        gn_flags += f'winsparkle_ed_key="{winsparkle_ed_key}"\\n'
+        if authenticode_org:
+            gn_flags += f'winsparkle_authenticode_org="{authenticode_org}"\\n'"""
+        if new in t:
+            return t
+        if old not in t:
+            fail(f"{rel}: WinSparkle gate shape changed upstream")
+        return t.replace(old, new)
+    edit(root, "scripts/gn.py", gn_py)
+
+    # main.yml: x64 only, no signing secrets, + publish-appcast job
+    def main_yml(t: str, rel: str) -> str:
+        t = sub_required(t, r"arch: \[x86_64, arm64\]", "arch: [x86_64]", rel)
+        t = re.sub(r"    secrets:\n(?:      [A-Z_]+: .*\n)+", "", t)
+        if "publish-appcast:" not in t:
+            t = t.rstrip("\n") + f"""
+
+  publish-appcast:
+    needs: publish-release
+    if: ${{{{ inputs.do-release }}}}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{{{ steps.deployment.outputs.page_url }}}}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Get release version
+        id: version
+        shell: bash
+        run: |
+          version=$(python3 helium-chromium/utils/helium_version.py --print --tree helium-chromium --platform-tree .)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Download mini-installer from release
+        env:
+          GH_TOKEN: ${{{{ github.token }}}}
+          VERSION: ${{{{ steps.version.outputs.version }}}}
+        run: |
+          mkdir -p release-assets
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" \\
+            --pattern "helium_${{VERSION}}_x64-mini-installer.exe" \\
+            --dir release-assets
+      - name: Sign and generate appcast
+        env:
+          WINSPARKLE_ED_PRIVATE_KEY: ${{{{ secrets.WINSPARKLE_ED_PRIVATE_KEY }}}}
+          WINSPARKLE_ED_KEY: ${{{{ vars.WINSPARKLE_ED_KEY }}}}
+          VERSION: ${{{{ steps.version.outputs.version }}}}
+        run: |
+          python3 -m pip install --quiet cryptography
+          mkdir -p public/win
+          python3 scripts/generate_win_appcast.py \\
+            --version "$VERSION" \\
+            --installer "release-assets/helium_${{VERSION}}_x64-mini-installer.exe" \\
+            --download-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/helium_${{VERSION}}_x64-mini-installer.exe" \\
+            --output public/win/appcast.xml
+          cat > public/index.html <<HTML
+          <!doctype html><title>Helium fork updates</title>
+          <p>WinSparkle appcast for the {gh_user} Helium fork
+          (password manager enabled): <a href="win/appcast.xml">win/appcast.xml</a></p>
+          HTML
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+"""
+        return t
+    edit(root, ".github/workflows/main.yml", main_yml)
+
+    # build-steps / build-stage: drop Azure/EVS secret plumbing.
+    # (15 chained stages upstream: enough for 4-vCPU windows-2025.)
+    for rel in (".github/workflows/build-steps.yml",
+                ".github/workflows/build-stage.yml"):
+        def strip_secrets(t: str, rel: str = rel) -> str:
+            t = re.sub(r"    secrets:\n(?:      [A-Z_]+:\n(?:        required: .*\n)?)+",
+                       "", t)
+            t = drop_lines(t, AZURE_SECRET_LINES)
+            return t
+        edit(root, rel, strip_secrets)
+
+    # package action: unsigned packaging, no symbols, no Azure/EVS
+    def package_yml(t: str, rel: str) -> str:
+        if "package.py --cpu-arch" in t:
+            return t
+        # Drop azure/evs input declarations (2-line blocks).
+        t = re.sub(r"  (?:azure|evs)-[a-z-]+:\n(?:    .*\n)+", "", t)
+        # Replace signing runtime + sign/package steps.
+        start = t.find("    - name: Set up signing runtime")
+        end = t.find("    - name: Upload symbols")
+        if start == -1 or end == -1 or end <= start:
+            fail(f"{rel}: signing step anchors not found")
+        unsigned = """    - name: Package unsigned release (fork overlay)
+      id: release
+      shell: pwsh
+      working-directory: C:\\helium-windows
+      run: |
+        python package.py --cpu-arch 64bit
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $artifacts = "C:\\helium-windows\\build"
+        $found = Get-ChildItem "$artifacts\\helium_*-x64-*" -File
+        if ($found.Count -lt 3) { throw "Expected installer, mini-installer and zip in $artifacts, found: $($found.Name -join ', ')" }
+        "artifacts=$artifacts" >> $env:GITHUB_OUTPUT
+
+"""
+        t = t[:start] + unsigned + t[end:]
+        # Drop symbol upload step entirely.
+        t = re.sub(r"    - name: Upload symbols\n(?:      .*\n|        .*\n|          .*\n)+",
+                   "", t)
+        if "Upload symbols" in t or "azure" in t.lower():
+            fail(f"{rel}: azure/symbols remnants after overlay")
+        return t
+    edit(root, ".github/actions/package/action.yml", package_yml)
+
+    # release action: x64 only, full gh release with checksums
+    def release_yml(t: str, rel: str) -> str:
+        if "gh release create" in t:
+            return t
+        t = re.sub(r"    - name: Download arm package\n(?:      .*\n|        .*\n)+",
+                   "", t)
+        # Robust notes: no tags in a fresh fork must not fail.
+        t = t.replace('LAST_TAG=$(git describe --tags --abbrev=0)',
+                      'LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)')
+        t = t.replace('COMMIT_THEN=$(submodule_commit_at "$LAST_TAG")',
+                      'COMMIT_THEN=$([ -n "$LAST_TAG" ] && submodule_commit_at "$LAST_TAG" || true)')
+        t = t.replace('git log --oneline "$LAST_TAG..HEAD"',
+                      '[ -n "$LAST_TAG" ] && git log --oneline "$LAST_TAG..HEAD" || git log --oneline -5')
+        t = t.replace('git -C helium-chromium log --oneline "$COMMIT_THEN..$COMMIT_NOW"',
+                      '[ -n "$COMMIT_THEN" ] && git -C helium-chromium log --oneline "$COMMIT_THEN..$COMMIT_NOW" 2>/dev/null || true')
+        start = t.find("    - name: Publish release")
+        if start == -1:
+            fail(f"{rel}: publish step anchor not found")
+        publish = """    - name: Publish release (fork overlay, full unsigned release)
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        cd release-artifacts
+        sha256sum helium* > SHA256SUMS.txt
+        cd ..
+        if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$VERSION" release-artifacts/helium* \\
+            release-artifacts/SHA256SUMS.txt \\
+            --repo "$GITHUB_REPOSITORY" --clobber
+        else
+          gh release create "$VERSION" release-artifacts/helium* \\
+            release-artifacts/SHA256SUMS.txt \\
+            --repo "$GITHUB_REPOSITORY" \\
+            --title "$VERSION" \\
+            --notes-file ./github_release_note.md
+        fi
+"""
+        return t[:start] + publish
+    edit(root, ".github/actions/release/action.yml", release_yml)
+
+    # stage action: checkpoint retention 4 -> 1 day
+    edit(root, ".github/actions/stage/index.js",
+         lambda t, rel: t.replace("retentionDays: 4", "retentionDays: 1"))
+
+    # Install fork files + fork-overlay itself.
+    files_src = SCRIPT_DIR / "files"
+    if not files_src.is_dir():
+        fail(f"missing {files_src}")
+    for src in sorted(files_src.rglob("*")):
+        if src.is_file():
+            dst = root / src.relative_to(files_src)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            print(f"apply_windows_overlay: installed {dst.relative_to(root)}")
+    overlay_dst = root / "fork-overlay"
+    if overlay_dst.resolve() != SCRIPT_DIR:
+        if overlay_dst.exists():
+            shutil.rmtree(overlay_dst)
+        shutil.copytree(SCRIPT_DIR, overlay_dst)
+        print("apply_windows_overlay: installed fork-overlay/")
+
+    print("apply_windows_overlay: OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

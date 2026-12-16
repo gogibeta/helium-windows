@@ -7,28 +7,6 @@ inputs:
   arch:
     description: Target architecture (x86_64 or arm64)
     required: true
-  azure-tenant-id:
-    description: AZURE_TENANT_ID
-    required: true
-  azure-client-id:
-    description: AZURE_CLIENT_ID
-    required: true
-  azure-client-secret:
-    description: AZURE_CLIENT_SECRET
-    required: true
-  azure-signing-endpoint:
-    description: AZURE_SIGNING_ENDPOINT
-    required: true
-  azure-signing-account:
-    description: AZURE_SIGNING_ACCOUNT
-    required: true
-  azure-signing-certificate-name:
-    description: AZURE_SIGNING_CERTIFICATE_NAME
-    required: true
-  evs-account-name:
-    description: EVS_ACCOUNT_NAME, the castLabs EVS account for Widevine VMP signing
-  evs-passwd:
-    description: EVS_PASSWD; VMP signing is skipped without it
 outputs:
   version:
     description: Version of the packaged release
@@ -49,47 +27,18 @@ runs:
       shell: pwsh
       run: throw 'Build did not finish within the available stages'
 
-    - name: Set up signing runtime
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: '8.0.x'
-
-    - name: Sign and package release
+    - name: Package unsigned release (fork overlay)
       id: release
       shell: pwsh
       working-directory: C:\helium-windows
-      env:
-        TARGET_ARCH: ${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}
-        AZURE_TENANT_ID: ${{ inputs.azure-tenant-id }}
-        AZURE_CLIENT_ID: ${{ inputs.azure-client-id }}
-        AZURE_CLIENT_SECRET: ${{ inputs.azure-client-secret }}
-        AZURE_SIGNING_ENDPOINT: ${{ inputs.azure-signing-endpoint }}
-        AZURE_SIGNING_ACCOUNT: ${{ inputs.azure-signing-account }}
-        AZURE_SIGNING_CERTIFICATE_NAME: ${{ inputs.azure-signing-certificate-name }}
-        EVS_ACCOUNT_NAME: ${{ inputs.evs-account-name }}
-        EVS_PASSWD: ${{ inputs.evs-passwd }}
       run: |
-        nuget install Microsoft.ArtifactSigning.Client -Version 1.0.128 -ExcludeVersion -NonInteractive
+        python package.py --cpu-arch 64bit
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        python -m pip install pywin32==311
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        if ($env:EVS_PASSWD) {
-          python -m pip install castlabs-evs==1.3.4
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        }
-        python signing.py --arch $env:TARGET_ARCH --dlib Microsoft.ArtifactSigning.Client/bin/x64/Azure.CodeSigning.Dlib.dll
+        $artifacts = "C:\helium-windows\build"
+        $found = Get-ChildItem "$artifacts\helium_*-x64-*" -File
+        if ($found.Count -lt 3) { throw "Expected installer, mini-installer and zip in $artifacts, found: $($found.Name -join ', ')" }
+        "artifacts=$artifacts" >> $env:GITHUB_OUTPUT
 
-    - name: Upload symbols
-      uses: actions/upload-artifact@v4
-      with:
-        name: helium-windows-${{ inputs.arch }}-symbols
-        path: |
-          C:\helium-windows\build\src\out\Default\*.pdb
-          C:\helium-windows\build\src\out\Default\*.exe
-          C:\helium-windows\build\src\out\Default\*.dll
-        if-no-files-found: error
-        retention-days: 4
-        overwrite: true
 
     - name: Upload artifacts
       id: stage3

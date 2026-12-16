@@ -1,0 +1,42 @@
+name: Upstream sync (fork)
+
+# Daily: if imputnet/helium-windows released a version this fork has
+# not built yet, re-apply the fork overlay on top of it and dispatch
+# the staged build. Requires secret FORK_SYNC_PAT (fine-grained PAT,
+# only gogibeta/helium + gogibeta/helium-windows, Contents +
+# Workflows + Actions read/write). Without it the job fails with a
+# clear message and changes nothing. NOTE: fine-grained PATs expire
+# (max 1 year) - renew before expiry or automation stops.
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Rebuild even if this version was already released'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Sync fork to latest upstream release and dispatch build
+        env:
+          FORK_SYNC_PAT: ${{ secrets.FORK_SYNC_PAT }}
+          GH_TOKEN: ${{ secrets.FORK_SYNC_PAT }}
+          GH_USER: gogibeta
+          FORCE_BUILD: ${{ inputs.force_build || 'false' }}
+        run: python3 scripts/upstream_sync.py

@@ -9,21 +9,6 @@ on:
       runs-on:
         required: true
         type: string
-    secrets:
-      AZURE_TENANT_ID:
-        required: true
-      AZURE_CLIENT_ID:
-        required: true
-      AZURE_CLIENT_SECRET:
-        required: true
-      AZURE_SIGNING_ENDPOINT:
-        required: true
-      AZURE_SIGNING_ACCOUNT:
-        required: true
-      AZURE_SIGNING_CERTIFICATE_NAME:
-        required: true
-      EVS_PASSWD:
-        required: false
 
 permissions:
   contents: read
@@ -195,11 +180,3 @@ jobs:
         id: package
         with:
           arch: ${{ inputs.arch }}
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          azure-signing-endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          azure-signing-account: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          azure-signing-certificate-name: ${{ secrets.AZURE_SIGNING_CERTIFICATE_NAME }}
-          evs-account-name: ${{ vars.EVS_ACCOUNT_NAME }}
-          evs-passwd: ${{ secrets.EVS_PASSWD }}

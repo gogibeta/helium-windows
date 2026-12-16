@@ -20,17 +20,9 @@ jobs:
     name: Build ${{ matrix.arch }}
     strategy:
       matrix:
-        arch: [x86_64, arm64]
+        arch: [x86_64]
       fail-fast: false
     uses: ./.github/workflows/build-steps.yml
-    secrets:
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-      AZURE_SIGNING_CERTIFICATE_NAME: ${{ secrets.AZURE_SIGNING_CERTIFICATE_NAME }}
-      EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
     with:
       arch: ${{ matrix.arch }}
       runs-on: ${{ inputs.runner }}
@@ -56,3 +48,59 @@ jobs:
       - uses: ./.github/actions/release
         with:
           version: ${{ steps.version.outputs.version }}
+
+  publish-appcast:
+    needs: publish-release
+    if: ${{ inputs.do-release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Get release version
+        id: version
+        shell: bash
+        run: |
+          version=$(python3 helium-chromium/utils/helium_version.py --print --tree helium-chromium --platform-tree .)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Download mini-installer from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --pattern "helium_${VERSION}_x64-mini-installer.exe" \
+            --dir release-assets
+      - name: Sign and generate appcast
+        env:
+          WINSPARKLE_ED_PRIVATE_KEY: ${{ secrets.WINSPARKLE_ED_PRIVATE_KEY }}
+          WINSPARKLE_ED_KEY: ${{ vars.WINSPARKLE_ED_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 -m pip install --quiet cryptography
+          mkdir -p public/win
+          python3 scripts/generate_win_appcast.py \
+            --version "$VERSION" \
+            --installer "release-assets/helium_${VERSION}_x64-mini-installer.exe" \
+            --download-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/helium_${VERSION}_x64-mini-installer.exe" \
+            --output public/win/appcast.xml
+          cat > public/index.html <<HTML
+          <!doctype html><title>Helium fork updates</title>
+          <p>WinSparkle appcast for the gogibeta Helium fork
+          (password manager enabled): <a href="win/appcast.xml">win/appcast.xml</a></p>
+          HTML
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
