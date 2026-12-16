@@ -18,7 +18,7 @@ Changes:
   - package action: unsigned package.py packaging, no symbol upload
   - release action: x64 only, gh release create (full release,
     SHA-256 checksums) instead of immutable-release prerelease
-  - stage action: checkpoint artifact retentionDays 4 -> 1
+  - stage action: checkpoint retention/threshold/fail-loud fixes; bump.yml removed
   - installs fork files: scripts/generate_win_appcast.py,
     scripts/upstream_sync.py, .github/workflows/upstream-sync.yml,
     and fork-overlay/ itself (so the next sync can replay this)
@@ -310,9 +310,47 @@ def main() -> int:
         return t[:start] + publish
     edit(root, ".github/actions/release/action.yml", release_yml)
 
-    # stage action: checkpoint retention 4 -> 1 day
-    edit(root, ".github/actions/stage/index.js",
-         lambda t, rel: t.replace("retentionDays: 4", "retentionDays: 1"))
+    # stage action: checkpoint retention 4 -> 3 days, package_here
+    # threshold 5h -> 4h (6h job-kill margin), 7z/upload failures
+    # must throw instead of silently losing the checkpoint
+    # (simulation findings 1-3, 17 Dec 2026).
+    def stage_js(t, rel):
+        for a, b in [
+            ("retentionDays: 4", "retentionDays: 3"),
+            ("retentionDays: 1", "retentionDays: 3"),
+            ("< 5 * 60 * 60", "< 4 * 60 * 60"),
+            ("await exec.exec('7z'", "const zipCode = await exec.exec('7z'"),
+            ("'-mx=3'", "'-mx=1'"),
+            ("{ignoreReturnCode: true});\n        for (let i = 0; i < 5; ++i) {",
+             "{ignoreReturnCode: true});\n        if (zipCode > 1) "
+             "throw new Error(`7z checkpoint failed: ${zipCode}`);"
+             "\n        for (let i = 0; i < 5; ++i) {"),
+            ("console.error(`Upload artifact failed: ${e}`);\n"
+             "                // Wait 10 seconds",
+             "console.error(`Upload artifact failed: ${e}`);\n"
+             "                if (i === 4) throw e;\n"
+             "                // Wait 10 seconds"),
+            ("throw `failed getting version: ${exitCode}`;",
+             "throw new Error(`failed getting version: ${exitCode}`);"),
+            ("throw `Unexpected return code: ${retCode}`",
+             "throw new Error(`Unexpected return code: ${retCode}`)"),
+            ("core.setFailed(err.message)",
+             "core.setFailed(err && err.message ? err.message : String(err))"),
+        ]:
+            if a in t:
+                t = t.replace(a, b)
+        for marker in ("retentionDays: 3", "zipCode > 1", "i === 4"):
+            if marker not in t:
+                fail(f"stage index.js transform missing {marker!r}")
+        return t
+    edit(root, ".github/actions/stage/index.js", stage_js)
+
+    # Remove upstream bump workflow: manual dispatch would bump the
+    # submodule to un-overlaid imputnet core (simulation finding 5).
+    bump = root / ".github/workflows/bump.yml"
+    if bump.exists():
+        bump.unlink()
+        print("apply_windows_overlay: removed bump.yml")
 
     # Install fork files + fork-overlay itself.
     files_src = SCRIPT_DIR / "files"

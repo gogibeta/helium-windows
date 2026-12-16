@@ -23,7 +23,7 @@ async function run() {
     if (from_artifact && !upload_final) {
         const artifactInfo = await artifact.getArtifact(artifactName);
         await artifact.downloadArtifact(artifactInfo.artifact.id, {path: 'C:\\helium-windows\\build'});
-        await exec.exec('7z', ['x', 'C:\\helium-windows\\build\\artifacts.zip',
+        const zipCode = await exec.exec('7z', ['x', 'C:\\helium-windows\\build\\artifacts.zip',
             '-oC:\\helium-windows\\build', '-y']);
         await io.rmRF('C:\\helium-windows\\build\\artifacts.zip');
     }
@@ -55,7 +55,7 @@ async function run() {
             }
             try {
                 await artifact.uploadArtifact(finalArtifactName, packageList,
-                    finalDirectory, { retentionDays: 1, compressionLevel: 0 });
+                    finalDirectory, { retentionDays: 3, compressionLevel: 0 });
                 break;
             } catch (e) {
                 console.error(`Upload artifact failed: ${e}`);
@@ -72,7 +72,7 @@ async function run() {
             '--platform-tree', '.'
         ]);
 
-        if (exitCode !== 0) throw `failed getting version: ${exitCode}`;
+        if (exitCode !== 0) throw new Error(`failed getting version: ${exitCode}`);
         core.setOutput('version', stdout.trim());
         core.setOutput('finished', true);
         return;
@@ -88,18 +88,19 @@ async function run() {
     });
 
     if (retCode > 0 && retCode !== 42) {
-        throw `Unexpected return code: ${retCode}`
+        throw new Error(`Unexpected return code: ${retCode}`)
     }
 
     core.setOutput('finished', retCode === 0);
 
     const package_here = retCode === 0 && core.getBooleanInput('package_here') &&
-        Date.now() / 1000 - started_at < 5 * 60 * 60;
+        Date.now() / 1000 - started_at < 4 * 60 * 60;
     core.setOutput('package_here', package_here);
 
     if (!package_here && core.getBooleanInput('save_artifact')) {
-        await exec.exec('7z', ['a', '-tzip', 'C:\\helium-windows\\artifacts.zip',
-            'C:\\helium-windows\\build\\src', '-mx=3', '-mtc=on'], {ignoreReturnCode: true});
+        const zipCode = await exec.exec('7z', ['a', '-tzip', 'C:\\helium-windows\\artifacts.zip',
+            'C:\\helium-windows\\build\\src', '-mx=1', '-mtc=on'], {ignoreReturnCode: true});
+        if (zipCode > 1) throw new Error(`7z checkpoint failed: ${zipCode}`);
         for (let i = 0; i < 5; ++i) {
             try {
                 await artifact.deleteArtifact(artifactName);
@@ -108,10 +109,11 @@ async function run() {
             }
             try {
                 await artifact.uploadArtifact(artifactName, ['C:\\helium-windows\\artifacts.zip'],
-                    'C:\\helium-windows', { retentionDays: 1, compressionLevel: 0 });
+                    'C:\\helium-windows', { retentionDays: 3, compressionLevel: 0 });
                 break;
             } catch (e) {
                 console.error(`Upload artifact failed: ${e}`);
+                if (i === 4) throw e;
                 // Wait 10 seconds between the attempts
                 await new Promise(r => setTimeout(r, 10000));
             }
@@ -119,4 +121,4 @@ async function run() {
     }
 }
 
-run().catch(err => core.setFailed(err.message));
+run().catch(err => core.setFailed(err && err.message ? err.message : String(err)));
