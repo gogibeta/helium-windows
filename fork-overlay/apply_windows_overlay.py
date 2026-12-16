@@ -66,6 +66,36 @@ def drop_lines(text: str, needles: list[str]) -> str:
         if not any(n in line for n in needles)) + "\n"
 
 
+
+# L-01b: pin every external GitHub Action to a 40-char commit SHA.
+ACTION_PINS = {
+    "actions/checkout@v4": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
+    "actions/setup-python@v5": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0",
+    "actions/setup-node@v4": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0",
+    "actions/download-artifact@v4": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0",
+    "actions/configure-pages@v5": "actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0",
+    "actions/upload-pages-artifact@v3": "actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1",
+    "actions/deploy-pages@v4": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5",
+    "imputnet/helium-chromium/.github/actions/bump-platform@main": "imputnet/helium-chromium/.github/actions/bump-platform@0af98d0c4f1f1701d19318da4650605acb6d722c # main",
+}
+
+
+def pin_actions(root: pathlib.Path) -> None:
+    for base in (root / ".github" / "workflows",
+                 root / ".github" / "actions"):
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            new = text
+            for ref, pinned in ACTION_PINS.items():
+                new = new.replace(f"uses: {ref}", f"uses: {pinned}")
+                new = new.replace(f"uses: '{ref}'", f"uses: '{pinned}'")
+            if new != text:
+                path.write_text(new, encoding="utf-8")
+                print(f"apply_windows_overlay: SHA-pinned actions in "
+                      f"{path.relative_to(root)}")
+
 AZURE_SECRET_LINES = [
     "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET",
     "AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT",
@@ -107,6 +137,11 @@ def main() -> int:
 
     # main.yml: x64 only, no signing secrets, + publish-appcast job
     def main_yml(t: str, rel: str) -> str:
+        if "concurrency:" not in t:
+            t = t.replace("permissions:\n  contents: read\n",
+                          "permissions:\n  contents: read\n\n"
+                          "concurrency:\n  group: helium-fork-build\n"
+                          "  cancel-in-progress: false\n", 1)
         t = sub_required(t, r"arch: \[x86_64, arm64\]", "arch: [x86_64]", rel)
         t = re.sub(r"    secrets:\n(?:      [A-Z_]+: .*\n)+", "", t)
         if "publish-appcast:" not in t:
@@ -278,6 +313,7 @@ def main() -> int:
         shutil.copytree(SCRIPT_DIR, overlay_dst)
         print("apply_windows_overlay: installed fork-overlay/")
 
+    pin_actions(root)
     print("apply_windows_overlay: OK")
     return 0
 

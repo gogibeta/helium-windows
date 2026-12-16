@@ -34,6 +34,7 @@ import urllib.request
 GH_USER = os.environ.get("GH_USER", "gogibeta")
 FORCE = os.environ.get("FORCE_BUILD", "false").lower() == "true"
 PAT = os.environ.get("FORK_SYNC_PAT", "")
+SKIP_HARDENING = os.environ.get("SKIP_HARDENING", "")
 
 
 def run(cmd, cwd=None, check=True):
@@ -49,6 +50,25 @@ def api(path: str):
                  "User-Agent": "helium-fork-upstream-sync"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode())
+
+
+
+def open_issue(title: str, body: str, label: str) -> None:
+    """Best-effort GitHub issue for sync drift; never blocks sync."""
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{GH_USER}/helium-windows/issues",
+            data=json.dumps({"title": title, "body": body,
+                             "labels": [label]}).encode(),
+            method="POST",
+            headers={"Accept": "application/vnd.github+json",
+                     "Authorization": f"Bearer {PAT}",
+                     "User-Agent": "helium-fork-upstream-sync"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            print(f"Opened issue: {json.loads(resp.read())['html_url']}")
+    except Exception as exc:  # noqa: BLE001 - reporting must not block
+        print(f"WARNING: could not open {label} issue: {exc}",
+              file=sys.stderr)
 
 
 def main() -> int:
@@ -106,8 +126,28 @@ def main() -> int:
          "https://github.com/imputnet/helium.git"], cwd=core)
     run(["git", "fetch", "upstream", pinned], cwd=core)
     run(["git", "checkout", "-B", "main", pinned], cwd=core)
-    run([sys.executable, str(overlay / "apply_fork_overlay.py"),
-         str(core), GH_USER])
+    drift_file = work / "hardening-drift.txt"
+    os.environ["HARDENING_DRIFT_FILE"] = str(drift_file)
+    overlay_cmd = [sys.executable, str(overlay / "apply_fork_overlay.py"),
+                   str(core), GH_USER]
+    if SKIP_HARDENING:
+        overlay_cmd += ["--skip-hardening", SKIP_HARDENING]
+    try:
+        run(overlay_cmd)
+    except subprocess.CalledProcessError:
+        open_issue(f"Tier 1 sync blocked for {tag}",
+                   "apply_fork_overlay.py Tier 1 (password manager / "
+                   "update URL / verifier) failed against upstream "
+                   f"{tag} pinned core {pinned}. Sync aborted; no "
+                   "release shipped. See the upstream-sync run log.",
+                   "sync-blocked")
+        raise
+    if drift_file.is_file() and drift_file.read_text().strip():
+        drifted = drift_file.read_text().strip()
+        open_issue(f"Tier 2 hardening drift for {tag}: {drifted}",
+                   "These Tier 2 hooks no longer match upstream and "
+                   "were skipped (non-blocking): " + drifted,
+                   "hardening-drift")
     shutil.copy2(overlay / "apply_fork_overlay.py",
                  core / "scripts" / "apply_fork_overlay.py")
     run(["git", "add", "-A"], cwd=core)
