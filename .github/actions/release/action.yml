@@ -28,6 +28,9 @@ runs:
           printf '```\n\n### helium-chromium\n```\n'
           [ -n "$COMMIT_THEN" ] && git -C helium-chromium log --oneline "$COMMIT_THEN..$COMMIT_NOW" 2>/dev/null || true
           printf '```\n\n---\n\n'
+          printf '### Fork overlay hooks\n```\n'
+          cat fork-overlay/hardening-summary.txt 2>/dev/null || printf 'summary unavailable (manual build)\n'
+          printf '```\nHelium Orbit — Extension Control is bundled in every profile; helium-orbit-extension.zip is a fallback copy.\n\n'
           printf 'See [this GitHub Actions Run](%s) for the [Workflow file](%s/workflow) used as well as the build logs and artifacts\n' "$GH_RUN_HREF" "$GH_RUN_HREF"
         } | tee ./github_release_note.md
     - name: Publish release (fork overlay, full unsigned release)

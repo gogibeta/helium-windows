@@ -132,6 +132,8 @@ def main() -> int:
                    str(core), GH_USER]
     if SKIP_HARDENING:
         overlay_cmd += ["--skip-hardening", SKIP_HARDENING]
+    summary_file = work / "hardening-summary.txt"
+    os.environ["HARDENING_SUMMARY_FILE"] = str(summary_file)
     try:
         run(overlay_cmd)
     except subprocess.CalledProcessError:
@@ -150,6 +152,10 @@ def main() -> int:
                    "hardening-drift")
     shutil.copy2(overlay / "apply_fork_overlay.py",
                  core / "scripts" / "apply_fork_overlay.py")
+    orbit_dst = core / "scripts" / "orbit-assets"
+    if orbit_dst.exists():
+        shutil.rmtree(orbit_dst)
+    shutil.copytree(overlay / "orbit-assets", orbit_dst)
     run(["git", "add", "-A"], cwd=core)
     run(["git", "commit", "-m",
          f"fork overlay on upstream {pinned[:12]} (helium-windows {tag})"],
@@ -164,6 +170,9 @@ def main() -> int:
     run(["git", "checkout", "-B", "main", tag], cwd=win)
     run([sys.executable, str(overlay / "apply_windows_overlay.py"),
          str(win), GH_USER])
+    if summary_file.is_file():
+        (win / "fork-overlay" / "hardening-summary.txt").write_text(
+            summary_file.read_text())
     run(["git", "update-index", "--cacheinfo",
          f"160000,{core_sha},helium-chromium"], cwd=win)
     run(["git", "add", "-A"], cwd=win)

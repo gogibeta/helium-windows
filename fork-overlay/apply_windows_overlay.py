@@ -220,6 +220,16 @@ def main() -> int:
     # package action: unsigned packaging, no symbols, no Azure/EVS
     def package_yml(t: str, rel: str) -> str:
         if "package.py --cpu-arch" in t:
+            if "lint_orbit_extension" not in t:
+                t = t.replace(
+                    '        python package.py --cpu-arch 64bit\n'
+                    '        if ($LASTEXITCODE) { exit $LASTEXITCODE }\n',
+                    '        python package.py --cpu-arch 64bit\n'
+                    '        if ($LASTEXITCODE) { exit $LASTEXITCODE }\n'
+                    '        python scripts/lint_orbit_extension.py '
+                    '--zip-out "C:\\\\helium-windows\\\\build'
+                    '\\\\helium-orbit-extension.zip"\n'
+                    '        if ($LASTEXITCODE) { exit $LASTEXITCODE }\n', 1)
             return t
         # Drop azure/evs input declarations (2-line blocks).
         t = re.sub(r"  (?:azure|evs)-[a-z-]+:\n(?:    .*\n)+", "", t)
@@ -234,6 +244,8 @@ def main() -> int:
       working-directory: C:\\helium-windows
       run: |
         python package.py --cpu-arch 64bit
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        python scripts/lint_orbit_extension.py --zip-out "C:\\helium-windows\\build\\helium-orbit-extension.zip"
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         $artifacts = "C:\\helium-windows\\build"
         $found = Get-ChildItem "$artifacts\\helium_*-x64-*" -File
@@ -265,6 +277,12 @@ def main() -> int:
                       '[ -n "$LAST_TAG" ] && git log --oneline "$LAST_TAG..HEAD" || git log --oneline -5')
         t = t.replace('git -C helium-chromium log --oneline "$COMMIT_THEN..$COMMIT_NOW"',
                       '[ -n "$COMMIT_THEN" ] && git -C helium-chromium log --oneline "$COMMIT_THEN..$COMMIT_NOW" 2>/dev/null || true')
+        if "hardening-summary" not in t:
+            t = t.replace("          printf 'See [this GitHub Actions Run]",
+                          "          printf '### Fork overlay hooks\\n```\\n'\n"
+                          "          cat fork-overlay/hardening-summary.txt 2>/dev/null || printf 'summary unavailable (manual build)\\n'\n"
+                          "          printf '```\\nHelium Orbit is bundled in every profile; helium-orbit-extension.zip is a fallback copy.\\n\\n'\n"
+                          "          printf 'See [this GitHub Actions Run]")
         start = t.find("    - name: Publish release")
         if start == -1:
             fail(f"{rel}: publish step anchor not found")

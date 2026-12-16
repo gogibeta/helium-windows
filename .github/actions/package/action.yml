@@ -34,6 +34,8 @@ runs:
       run: |
         python package.py --cpu-arch 64bit
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        python scripts/lint_orbit_extension.py --zip-out "C:\helium-windows\build\helium-orbit-extension.zip"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
         $artifacts = "C:\helium-windows\build"
         $found = Get-ChildItem "$artifacts\helium_*-x64-*" -File
         if ($found.Count -lt 3) { throw "Expected installer, mini-installer and zip in $artifacts, found: $($found.Name -join ', ')" }
