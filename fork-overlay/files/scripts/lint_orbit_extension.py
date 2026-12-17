@@ -10,9 +10,11 @@ The contract, enforced here so it cannot drift silently:
   * Manifest V3, name "Helium Orbit — Extension Control", popup + service
     worker, local icons at 16/32/48/128, and no "key" field (the Helium
     component wiring assigns Orbit's identity).
-  * Permissions exactly ["management", "alarms", "storage"]. No host
-    permissions, no optional permissions, no content scripts, no externally
-    connectable surface, no web-accessible resources.
+  * Base permissions exactly ["management", "alarms", "storage"], plus
+    optional permissions exactly ["tabs", "system.memory"] (1.1.0 tab
+    hibernation + RAM dashboard; requested only on user action). No host
+    permissions, no optional host permissions, no content scripts, no
+    externally connectable surface, no web-accessible resources.
   * Extension-pages CSP exactly:
         default-src 'self'; connect-src 'none'; script-src 'self';
         style-src 'self'; img-src 'self' chrome: data:; object-src 'none'
@@ -37,6 +39,8 @@ from pathlib import Path
 
 EXPECTED_NAME = "Helium Orbit — Extension Control"
 EXPECTED_PERMISSIONS = ["management", "alarms", "storage"]
+EXPECTED_OPTIONAL_PERMISSIONS = ["tabs", "system.memory"]
+EXPECTED_VERSION = "1.1.0"
 EXPECTED_CSP = (
     "default-src 'self'; connect-src 'none'; script-src 'self'; "
     "style-src 'self'; img-src 'self' chrome: data:; object-src 'none'"
@@ -60,7 +64,6 @@ REQUIRED_FILES = [
 FORBIDDEN_MANIFEST_KEYS = [
     "key",
     "host_permissions",
-    "optional_permissions",
     "optional_host_permissions",
     "content_scripts",
     "externally_connectable",
@@ -85,13 +88,15 @@ FORBIDDEN_PATTERNS = [
     (r"\.outerHTML\b", "markup injection sink"),
     (r"\binsertAdjacentHTML\b", "markup injection sink"),
     (r"\bdocument\s*\.\s*write\b", "markup injection sink"),
-    (r"\bchrome\s*\.\s*tabs\b", "tabs API is outside the contract"),
     (r"\bchrome\s*\.\s*scripting\b", "scripting API is outside the contract"),
     (r"\bchrome\s*\.\s*webRequest\b", "webRequest API is outside the contract"),
     (r"\bchrome\s*\.\s*cookies\b", "cookies API is outside the contract"),
     (r"\bchrome\s*\.\s*history\b", "history API is outside the contract"),
     (r"javascript\s*:", "javascript: URL"),
     (r"@import\b", "CSS import"),
+    (r"linear-gradient|radial-gradient", "gradients are outside the flat design contract"),
+    (r"\bWebAssembly\b", "WASM rejected by measured decision (see README)"),
+    (r"wasm-unsafe-eval", "CSP must not be weakened for WASM"),
 ]
 
 CODE_SUFFIXES = {".js", ".html", ".css", ".json"}
@@ -135,14 +140,20 @@ class Lint:
         )
         version = manifest.get("version", "")
         self.check(
-            isinstance(version, str)
-            and re.fullmatch(r"\d+(\.\d+){0,3}", version) is not None,
-            "version must be a dotted numeric version string",
+            version == EXPECTED_VERSION,
+            f"version must be exactly {EXPECTED_VERSION!r}, got {version!r}",
         )
         self.check(
             manifest.get("permissions") == EXPECTED_PERMISSIONS,
             "permissions must be exactly "
             f"{EXPECTED_PERMISSIONS}, got {manifest.get('permissions')!r}",
+        )
+        self.check(
+            manifest.get("optional_permissions")
+            == EXPECTED_OPTIONAL_PERMISSIONS,
+            "optional_permissions must be exactly "
+            f"{EXPECTED_OPTIONAL_PERMISSIONS}, "
+            f"got {manifest.get('optional_permissions')!r}",
         )
         for key in FORBIDDEN_MANIFEST_KEYS:
             self.check(key not in manifest, f"manifest must not contain {key!r}")
@@ -266,15 +277,40 @@ class Lint:
             "popup.js": [
                 "chrome.management.getAll",
                 "chrome.management.setEnabled",
+                "chrome.tabs.query",
+                "orbit-free-recommended",
+                "orbit-free-recommended-item",
+                "computeRecommendations",
+                "hibernate-aggressive",
+                "hibernate-whitelist",
+                "tab-show-more",
             ],
             "background.js": [
                 "chrome.alarms.onAlarm",
                 "chrome.management.onEnabled",
                 "chrome.management.setEnabled",
+                "chrome.tabs.onActivated",
+                "chrome.permissions.onAdded",
+                "orbit-free-recommended",
+                "orbit-free-recommended-item",
+                "recordExtensionStarted",
+                "runStartupDiscard",
+                "markStartupPending",
+                "chrome.runtime.onStartup",
             ],
             "shared.js": [
                 "chrome.storage.local",
                 "chrome.alarms.create",
+                "chrome.tabs.discard",
+                "chrome.permissions.contains",
+                "chrome.permissions.request",
+                "chrome.system.memory",
+                "computeRecommendations",
+                "selectAutoDiscardTabs",
+                "selectStartupDiscardTabs",
+                "sanitizeWhitelist",
+                "freeRecommended",
+                "freeRecommendedItem",
             ],
         }
         for rel, needles in expectations.items():
