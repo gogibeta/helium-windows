@@ -21,10 +21,13 @@ async function run() {
     const artifact = new DefaultArtifactClient();
     const artifactName = arm ? 'build-artifact-arm64' : 'build-artifact-x86_64';
     if (from_artifact && !upload_final) {
+        console.log(`checkpoint download start ${new Date().toISOString()}`);
         const artifactInfo = await artifact.getArtifact(artifactName);
         await artifact.downloadArtifact(artifactInfo.artifact.id, {path: 'C:\\helium-windows\\build'});
         const zipCode = await exec.exec('7z', ['x', 'C:\\helium-windows\\build\\artifacts.zip',
             '-oC:\\helium-windows\\build', '-y']);
+        if (zipCode > 1) throw new Error(`7z checkpoint extract failed: ${zipCode}`);
+        console.log(`checkpoint extract done ${new Date().toISOString()}`);
         await io.rmRF('C:\\helium-windows\\build\\artifacts.zip');
     }
 
@@ -98,9 +101,20 @@ async function run() {
     core.setOutput('package_here', package_here);
 
     if (!package_here && core.getBooleanInput('save_artifact')) {
+        // Free the downloaded tarballs before zipping: the checkpoint
+        // zip needs the disk more than the cache does (run 49918508648
+        // was killed at 6h during checkpoint, no artifact uploaded).
+        try { await io.rmRF('C:\\helium-windows\\build\\download_cache'); }
+        catch (e) { console.error(`download_cache cleanup failed: ${e}`); }
+        try {
+            const fs = require('fs');
+            const st = fs.statfsSync('C:\\');
+            console.log(`checkpoint start ${new Date().toISOString()} disk free GB: ${(st.bavail * st.bsize / 1e9).toFixed(1)}`);
+        } catch (e) { console.error(`disk check failed: ${e}`); }
         const zipCode = await exec.exec('7z', ['a', '-tzip', 'C:\\helium-windows\\artifacts.zip',
             'C:\\helium-windows\\build\\src', '-mx=1', '-mtc=on'], {ignoreReturnCode: true});
         if (zipCode > 1) throw new Error(`7z checkpoint failed: ${zipCode}`);
+        console.log(`checkpoint zip done ${new Date().toISOString()}`);
         for (let i = 0; i < 5; ++i) {
             try {
                 await artifact.deleteArtifact(artifactName);
@@ -110,6 +124,7 @@ async function run() {
             try {
                 await artifact.uploadArtifact(artifactName, ['C:\\helium-windows\\artifacts.zip'],
                     'C:\\helium-windows', { retentionDays: 3, compressionLevel: 0 });
+                console.log(`checkpoint upload done ${new Date().toISOString()}`);
                 break;
             } catch (e) {
                 console.error(`Upload artifact failed: ${e}`);

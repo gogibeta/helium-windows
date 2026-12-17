@@ -19,6 +19,7 @@ Changes:
   - release action: x64 only, gh release create (full release,
     SHA-256 checksums) instead of immutable-release prerelease
   - stage action: checkpoint retention/threshold/fail-loud fixes; bump.yml removed
+  - build.py: CI stage budget 5.5h -> 4.5h (checkpoint tail, run 49918508648)
   - installs fork files: scripts/generate_win_appcast.py,
     scripts/upstream_sync.py, .github/workflows/upstream-sync.yml,
     and fork-overlay/ itself (so the next sync can replay this)
@@ -134,6 +135,19 @@ def main() -> int:
             fail(f"{rel}: WinSparkle gate shape changed upstream")
         return t.replace(old, new)
     edit(root, "scripts/gn.py", gn_py)
+
+    # build.py: stage budget 5.5h -> 4.5h. Run 49918508648 hit the 6h
+    # job kill during checkpoint zip/upload and lost the whole stage;
+    # free runners need a 1.5h checkpoint tail.
+    def build_py(t: str, rel: str) -> str:
+        old = '# CI jobs are stopped after 6 hours. Leave time to save the build tree.\n_CI_STAGE_SECONDS = 5.5 * 60 * 60'
+        new = '# CI jobs are stopped after 6 hours. Leave time to save the build tree:\n# run 49918508648 (17 Dec 2026) hit the 6h kill during checkpoint\n# zip/upload with a 5.5h budget and lost the whole stage, so budget\n# 4.5h and leave 1.5h for the checkpoint tail on free runners.\n_CI_STAGE_SECONDS = 4.5 * 60 * 60'
+        if new in t:
+            return t
+        if old not in t:
+            fail(f"{rel}: _CI_STAGE_SECONDS shape changed upstream")
+        return t.replace(old, new)
+    edit(root, "build.py", build_py)
 
     # main.yml: x64 only, no signing secrets, + publish-appcast job
     def main_yml(t: str, rel: str) -> str:
@@ -370,10 +384,22 @@ def main() -> int:
              "throw new Error(`Unexpected return code: ${retCode}`)"),
             ("core.setFailed(err.message)",
              "core.setFailed(err && err.message ? err.message : String(err))"),
+            ('    if (from_artifact && !upload_final) {\n',
+             '    if (from_artifact && !upload_final) {\n        console.log(`checkpoint download start ${new Date().toISOString()}`);\n'),
+            ('        await io.rmRF(',
+             '        if (zipCode > 1) throw new Error(`7z checkpoint extract failed: ${zipCode}`);\n        console.log(`checkpoint extract done ${new Date().toISOString()}`);\n        await io.rmRF('),
+            ("    if (!package_here && core.getBooleanInput('save_artifact')) {\n",
+             "    if (!package_here && core.getBooleanInput('save_artifact')) {\n        // Free the downloaded tarballs before zipping: the checkpoint\n        // zip needs the disk more than the cache does (run 49918508648\n        // was killed at 6h during checkpoint, no artifact uploaded).\n        try { await io.rmRF('C:\\\\helium-windows\\\\build\\\\download_cache'); }\n        catch (e) { console.error(`download_cache cleanup failed: ${e}`); }\n        try {\n            const fs = require('fs');\n            const st = fs.statfsSync('C:\\\\');\n            console.log(`checkpoint start ${new Date().toISOString()} disk free GB: ${(st.bavail * st.bsize / 1e9).toFixed(1)}`);\n        } catch (e) { console.error(`disk check failed: ${e}`); }\n"),
+            ('        if (zipCode > 1) throw new Error(`7z checkpoint failed: ${zipCode}`);\n',
+             '        if (zipCode > 1) throw new Error(`7z checkpoint failed: ${zipCode}`);\n        console.log(`checkpoint zip done ${new Date().toISOString()}`);\n'),
+            ('                break;\n            } catch (e) {\n                console.error(`Upload artifact failed: ${e}`);\n                if (i === 4) throw e;',
+             '                console.log(`checkpoint upload done ${new Date().toISOString()}`);\n                break;\n            } catch (e) {\n                console.error(`Upload artifact failed: ${e}`);\n                if (i === 4) throw e;'),
         ]:
             if a in t and b not in t:  # idempotent replay guard
                 t = t.replace(a, b)
-        for marker in ("retentionDays: 3", "zipCode > 1", "i === 4"):
+        for marker in ("retentionDays: 3", "zipCode > 1", "i === 4",
+                       "checkpoint zip done", "download_cache",
+                       "checkpoint extract failed"):
             if marker not in t:
                 fail(f"stage index.js transform missing {marker!r}")
         return t

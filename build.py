@@ -19,8 +19,11 @@ from scripts import DOWNLOAD_CACHE, OUT_DIR, SOURCE_TREE, gn, remoteexec, source
 from scripts.toolchain import make_tmp_paths
 from _common import USE_REGISTRY, ExtractorEnum
 
-# CI jobs are stopped after 6 hours. Leave time to save the build tree.
-_CI_STAGE_SECONDS = 5.5 * 60 * 60
+# CI jobs are stopped after 6 hours. Leave time to save the build tree:
+# run 49918508648 (17 Dec 2026) hit the 6h kill during checkpoint
+# zip/upload with a 5.5h budget and lost the whole stage, so budget
+# 4.5h and leave 1.5h for the checkpoint tail on free runners.
+_CI_STAGE_SECONDS = 4.5 * 60 * 60
 
 
 def parse_args():
