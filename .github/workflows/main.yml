@@ -4,7 +4,7 @@ on:
     inputs:
       runner:
         required: false
-        description: 'Runner image name'
+        description: 'Runner: windows-2025 (GitHub free, default) or blacksmith (blacksmith-4vcpu-windows-2025; needs Blacksmith GitHub App on an organization repo)'
         default: 'windows-2025'
       do-release:
         required: false
@@ -29,7 +29,7 @@ jobs:
     uses: ./.github/workflows/build-steps.yml
     with:
       arch: ${{ matrix.arch }}
-      runs-on: ${{ inputs.runner }}
+      runs-on: ${{ inputs.runner == 'blacksmith' && 'blacksmith-4vcpu-windows-2025' || inputs.runner }}
 
   publish-release:
     needs: build

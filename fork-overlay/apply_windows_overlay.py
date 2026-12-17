@@ -20,6 +20,13 @@ Changes:
     SHA-256 checksums) instead of immutable-release prerelease
   - stage action: checkpoint retention/threshold/fail-loud fixes; bump.yml removed
   - build.py: CI stage budget 5.5h -> 4.5h (checkpoint tail, run 49918508648)
+  - build speed (17 Dec 2026): sccache install (prepare-environment,
+    pinned+hash-verified, fail-open) + actions/cache restore/save of
+    C:\\sccache-cache in build-stage (rolling 8G cache across stages
+    and releases); flags.windows.gn symbol_level=0; main.yml runner
+    input accepts 'blacksmith' alias for
+    blacksmith-4vcpu-windows-2025 (default stays windows-2025).
+    Chromium-change-only build policy lives in upstream_sync.py.
   - installs fork files: scripts/generate_win_appcast.py,
     scripts/upstream_sync.py, .github/workflows/upstream-sync.yml,
     and fork-overlay/ itself (so the next sync can replay this)
@@ -73,6 +80,9 @@ ACTION_PINS = {
     "actions/checkout@v4": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
     "actions/setup-python@v5": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0",
     "actions/setup-node@v4": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0",
+    "actions/cache@v4": "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0",
+    "actions/cache/restore@v4": "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0",
+    "actions/cache/save@v4": "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0",
     "actions/download-artifact@v4": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0",
     "actions/configure-pages@v5": "actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0",
     "actions/upload-pages-artifact@v3": "actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1",
@@ -329,7 +339,7 @@ def main() -> int:
             t = t.replace("          printf 'See [this GitHub Actions Run]",
                           "          printf '### Fork overlay hooks\\n```\\n'\n"
                           "          cat fork-overlay/hardening-summary.txt 2>/dev/null || printf 'summary unavailable (manual build)\\n'\n"
-                          "          printf '```\\nHelium Orbit is bundled in every profile; helium-orbit-extension.zip is a fallback copy.\\n\\n'\n"
+                          "          printf '```\\nHelium Orbit — Extension Control is bundled in every profile; helium-orbit-extension.zip is a fallback copy.\\n\\n'\n"
                           "          printf 'See [this GitHub Actions Run]")
         start = t.find("    - name: Publish release")
         if start == -1:
@@ -404,6 +414,63 @@ def main() -> int:
                 fail(f"stage index.js transform missing {marker!r}")
         return t
     edit(root, ".github/actions/stage/index.js", stage_js)
+
+
+    # --- Build speed (17 Dec 2026): sccache + symbol_level=0 +
+    # Blacksmith runner alias. Default runner stays windows-2025;
+    # 'blacksmith' only works after the Blacksmith GitHub App is
+    # installed on an organization repo (personal repos unsupported).
+    def main_runner(t: str, rel: str) -> str:
+        old_desc = ("        description: 'Runner image name'\n")
+        new_desc = ("        description: 'Runner: windows-2025 (GitHub "
+                    "free, default) or blacksmith "
+                    "(blacksmith-4vcpu-windows-2025; needs Blacksmith "
+                    "GitHub App on an organization repo)'\n")
+        if new_desc not in t:
+            if old_desc not in t:
+                fail(f"{rel}: runner description shape changed")
+            t = t.replace(old_desc, new_desc, 1)
+        old_runs = "      runs-on: ${{ inputs.runner }}\n"
+        new_runs = ("      runs-on: ${{ inputs.runner == 'blacksmith' "
+                    "&& 'blacksmith-4vcpu-windows-2025' || "
+                    "inputs.runner }}\n")
+        if new_runs not in t:
+            if old_runs not in t:
+                fail(f"{rel}: runs-on shape changed")
+            t = t.replace(old_runs, new_runs, 1)
+        return t
+    edit(root, ".github/workflows/main.yml", main_runner)
+
+    def build_stage_sccache(t: str, rel: str) -> str:
+        if "sccache-win-x64" in t:
+            return t
+        anchor = "      - uses: ./.github/actions/prepare-environment\n"
+        if anchor not in t:
+            fail(f"{rel}: prepare-environment anchor not found")
+        t = t.replace(anchor, '      - name: Restore sccache (fork overlay)\n        continue-on-error: true\n        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: C:\\sccache-cache\n          key: sccache-win-x64-v1-${{ github.run_id }}-${{ github.job_id }}\n          restore-keys: |\n            sccache-win-x64-v1-\n' + anchor, 1)
+        return t.rstrip("\n") + "\n" + "      - name: sccache stats (fork overlay)\n        if: always()\n        continue-on-error: true\n        shell: pwsh\n        run: |\n          if (Test-Path 'C:\\sccache\\sccache.exe') {\n            & 'C:\\sccache\\sccache.exe' --show-stats\n            & 'C:\\sccache\\sccache.exe' --stop-server\n          }\n          exit 0\n      - name: Save sccache (fork overlay)\n        if: always()\n        continue-on-error: true\n        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: C:\\sccache-cache\n          key: sccache-win-x64-v1-${{ github.run_id }}-${{ github.job_id }}\n"
+    edit(root, ".github/workflows/build-stage.yml",
+         build_stage_sccache)
+
+    def prepare_sccache(t: str, rel: str) -> str:
+        if "Install sccache" in t:
+            return t
+        anchor = "    - name: Set up Python 3.12\n"
+        if anchor not in t:
+            fail(f"{rel}: setup-python anchor not found")
+        return t.replace(anchor, '    - name: Install sccache (fork overlay)\n      shell: pwsh\n      run: |\n        # scripts/gn.py adds cc_wrapper="sccache" iff sccache is on\n        # PATH. Pinned + SHA-256 verified; any failure leaves PATH\n        # untouched so the build proceeds uncached instead of dying.\n        $ErrorActionPreference = \'Stop\'\n        try {\n          $zip = "$env:RUNNER_TEMP\\sccache.zip"\n          $url = \'https://github.com/mozilla/sccache/releases/download/v0.9.1/sccache-v0.9.1-x86_64-pc-windows-msvc.zip\'\n          $want = \'9c862bcaef62804f2124dfc2605a0204f4fe0c5fa337ba4264e9bcae9d2ba487\'\n          $ok = $false\n          foreach ($try in 1..3) {\n            try {\n              Invoke-WebRequest $url -OutFile $zip\n              if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -eq $want) { $ok = $true; break }\n              Write-Host "sccache zip hash mismatch (try $try)"\n            } catch { Write-Host "sccache download failed (try $try): $_" }\n            Start-Sleep -Seconds 10\n          }\n          if (-not $ok) { throw \'sccache download/hash failed after 3 tries\' }\n          Expand-Archive $zip -DestinationPath \'C:\\sccache-dist\' -Force\n          New-Item -ItemType Directory -Force \'C:\\sccache\' | Out-Null\n          Copy-Item \'C:\\sccache-dist\\sccache-v0.9.1-x86_64-pc-windows-msvc\\sccache.exe\' \'C:\\sccache\\sccache.exe\' -Force\n          & \'C:\\sccache\\sccache.exe\' --version\n          if ($LASTEXITCODE) { throw "sccache --version failed: $LASTEXITCODE" }\n          New-Item -ItemType Directory -Force \'C:\\sccache-cache\' | Out-Null\n          \'C:\\sccache\' >> $env:GITHUB_PATH\n          \'SCCACHE_DIR=C:\\sccache-cache\' >> $env:GITHUB_ENV\n          \'SCCACHE_CACHE_SIZE=8G\' >> $env:GITHUB_ENV\n          \'SCCACHE_IDLE_TIMEOUT=0\' >> $env:GITHUB_ENV\n          Write-Host \'sccache installed; cc_wrapper will be enabled by gn.py\'\n        } catch {\n          Write-Host "WARNING: sccache unavailable, building uncached: $_"\n          Remove-Item \'C:\\sccache\' -Recurse -Force -ErrorAction SilentlyContinue\n        }\n        exit 0\n' + anchor, 1)
+    edit(root, ".github/actions/prepare-environment/action.yml",
+         prepare_sccache)
+
+    def flags_gn(t: str, rel: str) -> str:
+        if "symbol_level=0" in t:
+            return t
+        return (t.rstrip("\n") + "\n# Fork overlay: no PDB/debug "
+                "info (core flags.gn symbol_level=1,\n# blink/v8 "
+                "already 0). Faster link, less disk, smaller sccache\n"
+                "# objects; only cost is useless crash stack traces.\n"
+                "symbol_level=0\n")
+    edit(root, "flags.windows.gn", flags_gn)
 
     # Remove upstream bump workflow: manual dispatch would bump the
     # submodule to un-overlaid imputnet core (simulation finding 5).

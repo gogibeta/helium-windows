@@ -28,6 +28,43 @@ runs:
         }
         $after = (Get-PSDrive C).Free / 1GB
         Write-Host ("Disk free C: {0:N1} GB -> {1:N1} GB" -f $before, $after)
+    - name: Install sccache (fork overlay)
+      shell: pwsh
+      run: |
+        # scripts/gn.py adds cc_wrapper="sccache" iff sccache is on
+        # PATH. Pinned + SHA-256 verified; any failure leaves PATH
+        # untouched so the build proceeds uncached instead of dying.
+        $ErrorActionPreference = 'Stop'
+        try {
+          $zip = "$env:RUNNER_TEMP\sccache.zip"
+          $url = 'https://github.com/mozilla/sccache/releases/download/v0.9.1/sccache-v0.9.1-x86_64-pc-windows-msvc.zip'
+          $want = '9c862bcaef62804f2124dfc2605a0204f4fe0c5fa337ba4264e9bcae9d2ba487'
+          $ok = $false
+          foreach ($try in 1..3) {
+            try {
+              Invoke-WebRequest $url -OutFile $zip
+              if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -eq $want) { $ok = $true; break }
+              Write-Host "sccache zip hash mismatch (try $try)"
+            } catch { Write-Host "sccache download failed (try $try): $_" }
+            Start-Sleep -Seconds 10
+          }
+          if (-not $ok) { throw 'sccache download/hash failed after 3 tries' }
+          Expand-Archive $zip -DestinationPath 'C:\sccache-dist' -Force
+          New-Item -ItemType Directory -Force 'C:\sccache' | Out-Null
+          Copy-Item 'C:\sccache-dist\sccache-v0.9.1-x86_64-pc-windows-msvc\sccache.exe' 'C:\sccache\sccache.exe' -Force
+          & 'C:\sccache\sccache.exe' --version
+          if ($LASTEXITCODE) { throw "sccache --version failed: $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force 'C:\sccache-cache' | Out-Null
+          'C:\sccache' >> $env:GITHUB_PATH
+          'SCCACHE_DIR=C:\sccache-cache' >> $env:GITHUB_ENV
+          'SCCACHE_CACHE_SIZE=8G' >> $env:GITHUB_ENV
+          'SCCACHE_IDLE_TIMEOUT=0' >> $env:GITHUB_ENV
+          Write-Host 'sccache installed; cc_wrapper will be enabled by gn.py'
+        } catch {
+          Write-Host "WARNING: sccache unavailable, building uncached: $_"
+          Remove-Item 'C:\sccache' -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        exit 0
     - name: Set up Python 3.12
       uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
       with:

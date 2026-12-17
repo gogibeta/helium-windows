@@ -2,3 +2,7 @@ enable_cdm_host_verification=true
 enable_swiftshader=false
 is_debug=false
 target_cpu="x64"
+# Fork overlay: no PDB/debug info (core flags.gn symbol_level=1,
+# blink/v8 already 0). Faster link, less disk, smaller sccache
+# objects; only cost is useless crash stack traces.
+symbol_level=0

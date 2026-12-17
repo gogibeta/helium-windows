@@ -5,6 +5,12 @@ Flow (see fork-overlay/README.md):
   1. Find the latest imputnet/helium-windows release tag.
   2. If this fork already released that version (and not forced),
      exit 0 doing nothing.
+  2b. Build-speed policy (17 Dec 2026): if the upstream release
+     ships the SAME Chromium version as this fork's latest release
+     (UI-only maintenance), skip it entirely -- no reset, no build.
+     The next Chromium patch/milestone release includes those UI
+     changes. Manual force_build always builds; any doubt about
+     either version also builds (fail-safe).
   3. Reset gogibeta/helium to the exact helium-chromium commit
      pinned by that upstream release, re-apply the core overlay
      (password manager on, fork update feed), force-push.
@@ -71,6 +77,46 @@ def open_issue(title: str, body: str, label: str) -> None:
               file=sys.stderr)
 
 
+def decide_build(last_built_chromium, upstream_chromium, force):
+    """Chromium-change-only policy. Returns (build, reason).
+
+    UI-only upstream releases (same chromium_version.txt as the
+    fork's latest release) are skipped; Chromium patch and
+    milestone bumps build; force always builds; unknown versions
+    build (fail-safe, never silently skip a security update).
+    """
+    if force:
+        return True, "force_build requested"
+    if not last_built_chromium or not upstream_chromium:
+        return True, ("chromium version unknown "
+                      f"(last={last_built_chromium!r} "
+                      f"upstream={upstream_chromium!r}); fail-safe build")
+    if last_built_chromium.strip() == upstream_chromium.strip():
+        return False, (f"UI-only release: Chromium "
+                       f"{upstream_chromium.strip()} already built")
+    return True, (f"Chromium changed {last_built_chromium.strip()} "
+                  f"-> {upstream_chromium.strip()}")
+
+
+def chromium_version_at(core, sha):
+    """chromium_version.txt at a helium core commit, or None."""
+    # Full-SHA fetch: fork overlay commits live on origin, upstream
+    # pinned commits on upstream; try both (verified GitHub allows
+    # fetching a full SHA that exists in the repo).
+    for remote in ("origin", "upstream"):
+        subprocess.run(["git", "fetch", remote, sha], cwd=core,
+                       capture_output=True, text=True)
+    try:
+        out = subprocess.run(
+            ["git", "show", f"{sha}:chromium_version.txt"], cwd=core,
+            check=True, capture_output=True, text=True).stdout
+        return out.strip() or None
+    except Exception as exc:  # noqa: BLE001 - fail-safe: build
+        print(f"WARNING: chromium version lookup failed: {exc}",
+              file=sys.stderr)
+        return None
+
+
 def main() -> int:
     if not PAT:
         print("ERROR: secret FORK_SYNC_PAT is not set. Create a "
@@ -119,11 +165,39 @@ def main() -> int:
         check=True, capture_output=True, text=True).stdout.split()[2]
     print(f"Pinned helium-chromium commit for {tag}: {pinned}")
 
-    # --- Core repo: reset to pinned commit + overlay, force-push.
+    # --- Core repo clone (reset happens after the policy check).
     core = work / "helium"
     run(["git", "clone", f"{auth}/{GH_USER}/helium.git", str(core)])
     run(["git", "remote", "add", "upstream",
          "https://github.com/imputnet/helium.git"], cwd=core)
+
+    # --- Build-speed policy: skip UI-only upstream releases.
+    upstream_chromium = chromium_version_at(core, pinned)
+    last_built_chromium = None
+    try:
+        fork_latest = api(
+            f"/repos/{GH_USER}/helium-windows/releases/latest")
+        fork_tag = fork_latest["tag_name"]
+        run(["git", "fetch", "--tags", "origin"], cwd=win)
+        fork_pinned = subprocess.run(
+            ["git", "ls-tree", fork_tag, "helium-chromium"], cwd=win,
+            check=True, capture_output=True, text=True).stdout.split()[2]
+        last_built_chromium = chromium_version_at(core, fork_pinned)
+        print(f"Fork latest release {fork_tag}: Chromium "
+              f"{last_built_chromium}")
+    except Exception as exc:  # noqa: BLE001 - fail-safe: build
+        print(f"WARNING: fork release lookup failed: {exc}",
+              file=sys.stderr)
+    print(f"Upstream {tag}: Chromium {upstream_chromium}")
+    build, reason = decide_build(last_built_chromium,
+                                 upstream_chromium, FORCE)
+    print(f"Build policy: {'BUILD' if build else 'SKIP'} ({reason})")
+    if not build:
+        print("Skipping UI-only release; repos untouched. "
+              "Use force_build to build it anyway.")
+        return 0
+
+    # --- Core repo: reset to pinned commit + overlay, force-push.
     run(["git", "fetch", "upstream", pinned], cwd=core)
     run(["git", "checkout", "-B", "main", pinned], cwd=core)
     drift_file = work / "hardening-drift.txt"

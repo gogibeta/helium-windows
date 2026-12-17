@@ -16,6 +16,18 @@ installing this build over official Helium keeps all existing data.
   (15 chained stages checkpointing the build tree), publishes a
   GitHub Release, then signs the mini-installer with Ed25519 and
   deploys `win/appcast.xml` to GitHub Pages.
+- Build-speed policy (17 Dec 2026): upstream-sync builds ONLY when
+  the Chromium version changes (patch/milestone, ~2/month); UI-only
+  Helium releases are skipped and picked up by the next Chromium
+  build. Manual `force_build` / main.yml dispatch always builds.
+  sccache (pinned, hash-verified, fail-open) caches compiles in
+  `C:\sccache-cache`, persisted across stages and releases via
+  Actions cache (rolling key, 8G cap of the 10GB quota);
+  `symbol_level=0` for faster links. Optional Blacksmith trial:
+  dispatch main.yml with runner=`blacksmith`
+  (`blacksmith-4vcpu-windows-2025`) -- requires the Blacksmith
+  GitHub App installed on an ORGANIZATION repo (personal repos are
+  not supported by Blacksmith), so the default stays GitHub.
 - The browser's built-in updater points at
   `https://gogibeta.github.io/helium-windows/win/appcast.xml`
   (compiled in via `kUpdateBaseUrl`), so it auto-updates from this
