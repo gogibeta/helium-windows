@@ -152,11 +152,40 @@ def main() -> int:
     def build_py(t: str, rel: str) -> str:
         old = '# CI jobs are stopped after 6 hours. Leave time to save the build tree.\n_CI_STAGE_SECONDS = 5.5 * 60 * 60'
         new = '# CI jobs are stopped after 6 hours. Leave time to save the build tree:\n# run 49918508648 (17 Dec 2026) hit the 6h kill during checkpoint\n# zip/upload with a 5.5h budget and lost the whole stage, so budget\n# 4.5h and leave 1.5h for the checkpoint tail on free runners.\n_CI_STAGE_SECONDS = 4.5 * 60 * 60'
-        if new in t:
-            return t
-        if old not in t:
-            fail(f"{rel}: _CI_STAGE_SECONDS shape changed upstream")
-        return t.replace(old, new)
+        if new not in t:
+            if old not in t:
+                fail(f"{rel}: _CI_STAGE_SECONDS shape changed upstream")
+            t = t.replace(old, new)
+        # sccache resume guard: resumed stages keep stage-1
+        # args.gn/build.ninja; if cc_wrapper="sccache" is baked in
+        # but the fail-open sccache install failed this stage, drop
+        # the wrapper and regen instead of dying on every compile.
+        if "sccache missing on resumed stage" not in t:
+            if "import argparse\nimport time\n" not in t:
+                fail(f"{rel}: import block shape changed upstream")
+            t = t.replace("import argparse\nimport time\n",
+                          "import argparse\nimport shutil\nimport time\n", 1)
+            guard = '''    # Fork overlay: resumed stages keep stage-1 args.gn/build.ninja.
+    # If that args.gn has cc_wrapper="sccache" but the sccache install
+    # failed this stage (fail-open in prepare-environment), every
+    # compile would die on the missing wrapper. Drop it and regen.
+    if args.ci and (OUT_DIR / 'args.gn').exists():
+        args_gn_path = OUT_DIR / 'args.gn'
+        args_gn = args_gn_path.read_text(encoding='utf-8')
+        if 'cc_wrapper = "sccache"' in args_gn and not shutil.which('sccache'):
+            print('sccache missing on resumed stage; '
+                  'dropping cc_wrapper and regenerating')
+            args_gn_path.write_text(
+                args_gn.replace('cc_wrapper = "sccache"\\n', ''),
+                encoding='utf-8')
+            gn.gen()
+
+    timeout = None
+'''
+            if "    timeout = None\n" not in t:
+                fail(f"{rel}: timeout anchor not found")
+            t = t.replace("    timeout = None\n", guard, 1)
+        return t
     edit(root, "build.py", build_py)
 
     # main.yml: x64 only, no signing secrets, + publish-appcast job

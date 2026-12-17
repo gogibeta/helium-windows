@@ -13,6 +13,7 @@ Helium build script for Windows
 """
 
 import argparse
+import shutil
 import time
 
 from scripts import DOWNLOAD_CACHE, OUT_DIR, SOURCE_TREE, gn, remoteexec, source
@@ -127,6 +128,21 @@ def main():
 
     if not args.ci or not (OUT_DIR / 'build.ninja').exists():
         gn.gen()
+
+    # Fork overlay: resumed stages keep stage-1 args.gn/build.ninja.
+    # If that args.gn has cc_wrapper="sccache" but the sccache install
+    # failed this stage (fail-open in prepare-environment), every
+    # compile would die on the missing wrapper. Drop it and regen.
+    if args.ci and (OUT_DIR / 'args.gn').exists():
+        args_gn_path = OUT_DIR / 'args.gn'
+        args_gn = args_gn_path.read_text(encoding='utf-8')
+        if 'cc_wrapper = "sccache"' in args_gn and not shutil.which('sccache'):
+            print('sccache missing on resumed stage; '
+                  'dropping cc_wrapper and regenerating')
+            args_gn_path.write_text(
+                args_gn.replace('cc_wrapper = "sccache"\n', ''),
+                encoding='utf-8')
+            gn.gen()
 
     timeout = None
     if args.ci:
