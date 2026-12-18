@@ -40,10 +40,11 @@ from pathlib import Path
 EXPECTED_NAME = "Helium Orbit — Extension Control"
 EXPECTED_PERMISSIONS = ["management", "alarms", "storage"]
 EXPECTED_OPTIONAL_PERMISSIONS = ["tabs", "system.memory"]
-EXPECTED_VERSION = "1.2.0"
+EXPECTED_VERSION = "1.2.1"
 EXPECTED_CSP = (
     "default-src 'self'; connect-src 'none'; script-src 'self'; "
-    "style-src 'self'; img-src 'self' chrome: data:; object-src 'none'"
+    "style-src 'self'; img-src 'self' chrome: data:; object-src 'none'; "
+    "base-uri 'none'; form-action 'none'"
 )
 EXPECTED_ICONS = {
     "16": "icons/icon16.png",
