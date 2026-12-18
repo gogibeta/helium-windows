@@ -307,6 +307,10 @@ def main() -> int:
     # package action: unsigned packaging, no symbols, no Azure/EVS
     def package_yml(t: str, rel: str) -> str:
         if "package.py --cpu-arch" in t:
+            # installer.py names files helium_<version>_x64-... ;
+            # run 50204109978 packaged fine, then the old glob
+            # helium_*-x64-* matched none and failed the package step.
+            t = t.replace("helium_*-x64-*", "helium_*_x64-*")
             if "lint_orbit_extension" not in t:
                 t = t.replace(
                     '        python package.py --cpu-arch 64bit\n'
@@ -335,7 +339,7 @@ def main() -> int:
         python scripts/lint_orbit_extension.py --zip-out "C:\\helium-windows\\build\\helium-orbit-extension.zip"
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         $artifacts = "C:\\helium-windows\\build"
-        $found = Get-ChildItem "$artifacts\\helium_*-x64-*" -File
+        $found = Get-ChildItem "$artifacts\\helium_*_x64-*" -File
         if ($found.Count -lt 3) { throw "Expected installer, mini-installer and zip in $artifacts, found: $($found.Name -join ', ')" }
         "artifacts=$artifacts" >> $env:GITHUB_OUTPUT
 
@@ -472,12 +476,22 @@ def main() -> int:
 
     def build_stage_sccache(t: str, rel: str) -> str:
         if "sccache-win-x64" in t:
+            # github.job_id is empty here (run 50204109978 log: save
+            # key ended "...-<run_id>-"), so all stages saved under
+            # one key and only stage-1 cache persisted. Unique save
+            # key per job; restore still prefix-matches most recent.
+            head, sep, tail = t.partition("- name: Save sccache")
+            if sep:
+                tail = tail.replace(
+                    "key: sccache-win-x64-v1-${{ github.run_id }}-${{ github.job_id }}",
+                    "key: sccache-win-x64-v1-${{ github.run_id }}-${{ env.HELIUM_JOB_STARTED_AT }}", 1)
+                t = head + sep + tail
             return t
         anchor = "      - uses: ./.github/actions/prepare-environment\n"
         if anchor not in t:
             fail(f"{rel}: prepare-environment anchor not found")
         t = t.replace(anchor, '      - name: Restore sccache (fork overlay)\n        continue-on-error: true\n        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: C:\\sccache-cache\n          key: sccache-win-x64-v1-${{ github.run_id }}-${{ github.job_id }}\n          restore-keys: |\n            sccache-win-x64-v1-\n' + anchor, 1)
-        return t.rstrip("\n") + "\n" + "      - name: sccache stats (fork overlay)\n        if: always()\n        continue-on-error: true\n        shell: pwsh\n        run: |\n          if (Test-Path 'C:\\sccache\\sccache.exe') {\n            & 'C:\\sccache\\sccache.exe' --show-stats\n            & 'C:\\sccache\\sccache.exe' --stop-server\n          }\n          exit 0\n      - name: Save sccache (fork overlay)\n        if: always()\n        continue-on-error: true\n        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: C:\\sccache-cache\n          key: sccache-win-x64-v1-${{ github.run_id }}-${{ github.job_id }}\n"
+        return t.rstrip("\n") + "\n" + "      - name: sccache stats (fork overlay)\n        if: always()\n        continue-on-error: true\n        shell: pwsh\n        run: |\n          if (Test-Path 'C:\\sccache\\sccache.exe') {\n            & 'C:\\sccache\\sccache.exe' --show-stats\n            & 'C:\\sccache\\sccache.exe' --stop-server\n          }\n          exit 0\n      - name: Save sccache (fork overlay)\n        if: always()\n        continue-on-error: true\n        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: C:\\sccache-cache\n          key: sccache-win-x64-v1-${{ github.run_id }}-${{ env.HELIUM_JOB_STARTED_AT }}\n"
     edit(root, ".github/workflows/build-stage.yml",
          build_stage_sccache)
 
