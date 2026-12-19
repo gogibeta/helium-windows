@@ -96,8 +96,14 @@ async function run() {
 
     core.setOutput('finished', retCode === 0);
 
+    // Package here if the build finished within 5h of job start:
+    // packaging takes ~2 min (run 50204109978) and the ninja stage
+    // budget caps finish at ~4.5h, so 5h leaves ~1h before the 6h
+    // job kill. The old 4h window made run 50359081639 checkpoint
+    // a finished 29 GiB tree instead of packaging, and the zip
+    // died on a full disk (19 Dec 2026).
     const package_here = retCode === 0 && core.getBooleanInput('package_here') &&
-        Date.now() / 1000 - started_at < 4 * 60 * 60;
+        Date.now() / 1000 - started_at < 5 * 60 * 60;
     core.setOutput('package_here', package_here);
 
     if (!package_here && core.getBooleanInput('save_artifact')) {
@@ -111,8 +117,42 @@ async function run() {
             const st = fs.statfsSync('C:\\');
             console.log(`checkpoint start ${new Date().toISOString()} disk free GB: ${(st.bavail * st.bsize / 1e9).toFixed(1)}`);
         } catch (e) { console.error(`disk check failed: ${e}`); }
-        const zipCode = await exec.exec('7z', ['a', '-tzip', 'C:\\helium-windows\\artifacts.zip',
-            'C:\\helium-windows\\build\\src', '-mx=1', '-mtc=on'], {ignoreReturnCode: true});
+        // Prune PDBs before zipping (run 50359081639, 19 Dec 2026):
+        // a near-finished tree is ~29 GiB with only ~5.8 GB free, so
+        // the checkpoint zip died with "not enough space on the disk".
+        // PDBs are not needed to resume or package; deleting them
+        // frees disk for the zip and shrinks it. A missing PDB may
+        // relink chrome/mini_installer next stage (seconds).
+        let pdbCount = 0, pdbBytes = 0;
+        try {
+            const fs = require('fs');
+            const walk = (dir) => {
+                for (const e of fs.readdirSync(dir, {withFileTypes: true})) {
+                    const p = path.join(dir, e.name);
+                    if (e.isDirectory()) walk(p);
+                    else if (e.name.toLowerCase().endsWith('.pdb')) {
+                        pdbBytes += fs.statSync(p).size;
+                        fs.rmSync(p, {force: true});
+                        pdbCount++;
+                    }
+                }
+            };
+            walk('C:\\helium-windows\\build\\src\\out');
+        } catch (e) { console.error(`pdb prune failed: ${e}`); }
+        console.log(`pdb prune: ${pdbCount} files, ${(pdbBytes / 1e9).toFixed(2)} GB freed`);
+        // Put the checkpoint zip on whichever drive has more free
+        // space (C: build tree vs D: workspace temp on GitHub runners).
+        let zipPath = 'C:\\helium-windows\\artifacts.zip';
+        try {
+            const fs = require('fs');
+            const free = (d) => { const s = fs.statfsSync(d); return s.bavail * s.bsize; };
+            const cFree = free('C:\\'), dFree = free('D:\\');
+            console.log(`checkpoint zip drive free GB: C ${(cFree / 1e9).toFixed(1)}, D ${(dFree / 1e9).toFixed(1)}`);
+            if (dFree > cFree) zipPath = 'D:\\artifacts.zip';
+        } catch (e) { console.error(`zip drive probe failed: ${e}`); }
+        console.log(`checkpoint zip path: ${zipPath}`);
+        const zipCode = await exec.exec('7z', ['a', '-tzip', zipPath,
+            'C:\\helium-windows\\build\\src', '-mx=3', '-mtc=on', '-xr!*.pdb'], {ignoreReturnCode: true});
         if (zipCode > 1) throw new Error(`7z checkpoint failed: ${zipCode}`);
         console.log(`checkpoint zip done ${new Date().toISOString()}`);
         for (let i = 0; i < 5; ++i) {
@@ -122,8 +162,8 @@ async function run() {
                 // ignored
             }
             try {
-                await artifact.uploadArtifact(artifactName, ['C:\\helium-windows\\artifacts.zip'],
-                    'C:\\helium-windows', { retentionDays: 3, compressionLevel: 0 });
+                await artifact.uploadArtifact(artifactName, [zipPath],
+                    path.dirname(zipPath), { retentionDays: 3, compressionLevel: 0 });
                 console.log(`checkpoint upload done ${new Date().toISOString()}`);
                 break;
             } catch (e) {

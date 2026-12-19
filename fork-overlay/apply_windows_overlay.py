@@ -401,17 +401,74 @@ def main() -> int:
         return t[:start] + publish
     edit(root, ".github/actions/release/action.yml", release_yml)
 
-    # stage action: checkpoint retention 4 -> 3 days, package_here
-    # threshold 5h -> 4h (6h job-kill margin), 7z/upload failures
-    # must throw instead of silently losing the checkpoint
-    # (simulation findings 1-3, 17 Dec 2026).
+    # stage action: checkpoint retention 4 -> 3 days, 7z/upload
+    # failures must throw instead of silently losing the checkpoint
+    # (simulation findings 1-3, 17 Dec 2026). package_here stays at
+    # upstream 5h: the 4h lowering made run 50359081639 checkpoint
+    # a finished 29 GiB tree instead of packaging and the zip died
+    # on a full disk (19 Dec 2026); packaging takes ~2 min and the
+    # ninja budget caps finish at ~4.5h, so 5h is safe. Checkpoint
+    # also prunes PDBs, zips at -mx=3 excluding PDBs, and puts the
+    # zip on the drive (C:/D:) with more free space.
     def stage_js(t, rel):
+        pkg_anchor = r'''    const package_here = retCode === 0 && core.getBooleanInput('package_here') &&
+        Date.now() / 1000 - started_at < 5 * 60 * 60;'''
+        pkg_new = r'''    // Package here if the build finished within 5h of job start:
+    // packaging takes ~2 min (run 50204109978) and the ninja stage
+    // budget caps finish at ~4.5h, so 5h leaves ~1h before the 6h
+    // job kill. The old 4h window made run 50359081639 checkpoint
+    // a finished 29 GiB tree instead of packaging, and the zip
+    // died on a full disk (19 Dec 2026).
+    const package_here = retCode === 0 && core.getBooleanInput('package_here') &&
+        Date.now() / 1000 - started_at < 5 * 60 * 60;'''
+        zip_anchor = r'''        const zipCode = await exec.exec('7z', ['a', '-tzip', 'C:\\helium-windows\\artifacts.zip',
+            'C:\\helium-windows\\build\\src', '-mx=3', '-mtc=on'], {ignoreReturnCode: true});'''
+        zip_new = r'''        // Prune PDBs before zipping (run 50359081639, 19 Dec 2026):
+        // a near-finished tree is ~29 GiB with only ~5.8 GB free, so
+        // the checkpoint zip died with "not enough space on the disk".
+        // PDBs are not needed to resume or package; deleting them
+        // frees disk for the zip and shrinks it. A missing PDB may
+        // relink chrome/mini_installer next stage (seconds).
+        let pdbCount = 0, pdbBytes = 0;
+        try {
+            const fs = require('fs');
+            const walk = (dir) => {
+                for (const e of fs.readdirSync(dir, {withFileTypes: true})) {
+                    const p = path.join(dir, e.name);
+                    if (e.isDirectory()) walk(p);
+                    else if (e.name.toLowerCase().endsWith('.pdb')) {
+                        pdbBytes += fs.statSync(p).size;
+                        fs.rmSync(p, {force: true});
+                        pdbCount++;
+                    }
+                }
+            };
+            walk('C:\\helium-windows\\build\\src\\out');
+        } catch (e) { console.error(`pdb prune failed: ${e}`); }
+        console.log(`pdb prune: ${pdbCount} files, ${(pdbBytes / 1e9).toFixed(2)} GB freed`);
+        // Put the checkpoint zip on whichever drive has more free
+        // space (C: build tree vs D: workspace temp on GitHub runners).
+        let zipPath = 'C:\\helium-windows\\artifacts.zip';
+        try {
+            const fs = require('fs');
+            const free = (d) => { const s = fs.statfsSync(d); return s.bavail * s.bsize; };
+            const cFree = free('C:\\'), dFree = free('D:\\');
+            console.log(`checkpoint zip drive free GB: C ${(cFree / 1e9).toFixed(1)}, D ${(dFree / 1e9).toFixed(1)}`);
+            if (dFree > cFree) zipPath = 'D:\\artifacts.zip';
+        } catch (e) { console.error(`zip drive probe failed: ${e}`); }
+        console.log(`checkpoint zip path: ${zipPath}`);
+        const zipCode = await exec.exec('7z', ['a', '-tzip', zipPath,
+            'C:\\helium-windows\\build\\src', '-mx=3', '-mtc=on', '-xr!*.pdb'], {ignoreReturnCode: true});'''
+        up_anchor = r'''                await artifact.uploadArtifact(artifactName, ['C:\\helium-windows\\artifacts.zip'],
+                    'C:\\helium-windows', { retentionDays: 3, compressionLevel: 0 });'''
+        up_new = r'''                await artifact.uploadArtifact(artifactName, [zipPath],
+                    path.dirname(zipPath), { retentionDays: 3, compressionLevel: 0 });'''
         for a, b in [
             ("retentionDays: 4", "retentionDays: 3"),
             ("retentionDays: 1", "retentionDays: 3"),
-            ("< 5 * 60 * 60", "< 4 * 60 * 60"),
+            ("< 4 * 60 * 60", "< 5 * 60 * 60"),
             ("await exec.exec('7z'", "const zipCode = await exec.exec('7z'"),
-            ("'-mx=3'", "'-mx=1'"),
+            ("'-mx=1'", "'-mx=3'"),
             ("{ignoreReturnCode: true});\n        for (let i = 0; i < 5; ++i) {",
              "{ignoreReturnCode: true});\n        if (zipCode > 1) "
              "throw new Error(`7z checkpoint failed: ${zipCode}`);"
@@ -437,12 +494,16 @@ def main() -> int:
              '        if (zipCode > 1) throw new Error(`7z checkpoint failed: ${zipCode}`);\n        console.log(`checkpoint zip done ${new Date().toISOString()}`);\n'),
             ('                break;\n            } catch (e) {\n                console.error(`Upload artifact failed: ${e}`);\n                if (i === 4) throw e;',
              '                console.log(`checkpoint upload done ${new Date().toISOString()}`);\n                break;\n            } catch (e) {\n                console.error(`Upload artifact failed: ${e}`);\n                if (i === 4) throw e;'),
+            (pkg_anchor, pkg_new),
+            (zip_anchor, zip_new),
+            (up_anchor, up_new),
         ]:
             if a in t and b not in t:  # idempotent replay guard
                 t = t.replace(a, b)
         for marker in ("retentionDays: 3", "zipCode > 1", "i === 4",
                        "checkpoint zip done", "download_cache",
-                       "checkpoint extract failed"):
+                       "checkpoint extract failed", "pdb prune",
+                       "zipPath", "< 5 * 60 * 60", "-xr!*.pdb"):
             if marker not in t:
                 fail(f"stage index.js transform missing {marker!r}")
         return t
